@@ -1,0 +1,5 @@
+.env
+*.local
+/cred-proxy
+/dist/
+vendor/

@@ -1,0 +1,83 @@
+services:
+
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: credproxy
+      POSTGRES_USER: credproxy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changeme}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations/001_init.sql:/docker-entrypoint-initdb.d/001_init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U credproxy"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  vault:
+    image: hashicorp/vault:1.17
+    restart: unless-stopped
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_DEV_TOKEN:-dev-only-token}
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports:
+      - "127.0.0.1:8200:8200"
+    healthcheck:
+      test: ["CMD", "vault", "status"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  vault-init:
+    image: hashicorp/vault:1.17
+    depends_on:
+      vault:
+        condition: service_healthy
+    environment:
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_DEV_TOKEN:-dev-only-token}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        vault secrets enable transit || true
+        vault write -f transit/keys/cred-proxy-key type=aes256-gcm96
+        vault policy write cred-proxy-policy - <<EOF
+        path "transit/encrypt/cred-proxy-key" { capabilities = ["update"] }
+        path "transit/decrypt/cred-proxy-key" { capabilities = ["update"] }
+        EOF
+        echo "Vault init complete."
+    restart: "no"
+
+  cred-proxy:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      vault-init:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgres://credproxy:${POSTGRES_PASSWORD:-changeme}@postgres:5432/credproxy
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_DEV_TOKEN:-dev-only-token}
+      VAULT_TRANSIT_KEY: cred-proxy-key
+      ADMIN_KEY: ${ADMIN_KEY:?ADMIN_KEY must be set}
+      PROXY_PORT: "8081"
+      ADMIN_PORT: "8080"
+      REQUEST_TIMEOUT: "30s"
+      ALLOW_PRIVATE_TARGETS: "false"
+    ports:
+      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:8081:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8081/healthz || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  postgres_data:

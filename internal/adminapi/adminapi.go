@@ -3,7 +3,6 @@
 package adminapi
 
 import (
-	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -307,6 +306,4 @@ func writeError(w http.ResponseWriter, status int, msg string) {
 	writeJSON(w, status, map[string]string{"error": msg})
 }
 
-// Ensure Handler satisfies the context.Context consumer interface implicitly
-// via store calls.
-var _ context.Context = (*http.Request)(nil).Context()
+
